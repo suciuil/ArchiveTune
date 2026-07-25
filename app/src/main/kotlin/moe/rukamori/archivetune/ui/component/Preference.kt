@@ -360,6 +360,8 @@ fun <T> ListPreference(
     values: List<T>,
     valueText: @Composable (T) -> String,
     valueDescription: (@Composable (T) -> String)? = null,
+    descriptionMaxLines: Int = 3,
+    valueExtraContent: (@Composable (value: T, selected: Boolean) -> Unit)? = null,
     isValueEnabled: (T) -> Boolean = { true },
     onValueSelected: (T) -> Unit,
     isEnabled: Boolean = true,
@@ -377,6 +379,8 @@ fun <T> ListPreference(
             selectedValue = selectedValue,
             valueText = valueText,
             valueDescription = valueDescription,
+            descriptionMaxLines = descriptionMaxLines,
+            valueExtraContent = valueExtraContent,
             isValueEnabled = isValueEnabled,
             sheetState = sheetState,
             onDismiss = { showBottomSheet = false },
@@ -448,6 +452,8 @@ private fun <T> PreferenceSelectionBottomSheet(
     selectedValue: T,
     valueText: @Composable (T) -> String,
     valueDescription: (@Composable (T) -> String)? = null,
+    descriptionMaxLines: Int = 3,
+    valueExtraContent: (@Composable (value: T, selected: Boolean) -> Unit)? = null,
     isValueEnabled: (T) -> Boolean,
     sheetState: SheetState,
     onDismiss: () -> Unit,
@@ -501,12 +507,16 @@ private fun <T> PreferenceSelectionBottomSheet(
                     key = { index, value -> preferenceOptionKey(index, value) },
                     contentType = { _, _ -> "preference_option" },
                 ) { _, value ->
+                    val isSelected = value == selectedValue
                     PreferenceSelectionOption(
                         text = valueText(value),
                         description = valueDescription?.invoke(value),
-                        selected = value == selectedValue,
+                        descriptionMaxLines = descriptionMaxLines,
+                        selected = isSelected,
                         enabled = isValueEnabled(value),
                         onClick = { onValueSelected(value) },
+                        extraContent =
+                            valueExtraContent?.let { { it(value, isSelected) } },
                     )
                 }
             }
@@ -518,9 +528,11 @@ private fun <T> PreferenceSelectionBottomSheet(
 private fun PreferenceSelectionOption(
     text: String,
     description: String? = null,
+    descriptionMaxLines: Int = 3,
     selected: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
+    extraContent: (@Composable () -> Unit)? = null,
 ) {
     val containerColor =
         if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
@@ -529,7 +541,7 @@ private fun PreferenceSelectionOption(
     val descriptionColor =
         if (selected) contentColor.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
 
-    Row(
+    Column(
         modifier =
             Modifier
                 .fillMaxWidth()
@@ -543,40 +555,47 @@ private fun PreferenceSelectionOption(
                     onClick = onClick,
                     role = Role.RadioButton,
                 ).padding(horizontal = 24.dp, vertical = 20.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.weight(1f),
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                color = contentColor,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (description != null) {
-                Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.weight(1f),
+            ) {
                 Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = descriptionColor,
-                    maxLines = 3,
+                    text = text,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    color = contentColor,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                )
+                if (description != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = descriptionColor,
+                        maxLines = descriptionMaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (selected) {
+                Spacer(Modifier.width(16.dp))
+                Icon(
+                    painter = painterResource(R.drawable.check),
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(28.dp),
                 )
             }
         }
 
-        if (selected) {
-            Spacer(Modifier.width(16.dp))
-            Icon(
-                painter = painterResource(R.drawable.check),
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(28.dp),
-            )
+        if (extraContent != null) {
+            CompositionLocalProvider(LocalContentColor provides contentColor) {
+                extraContent()
+            }
         }
     }
 }

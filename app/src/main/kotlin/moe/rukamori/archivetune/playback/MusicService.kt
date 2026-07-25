@@ -9,6 +9,7 @@
 
 package moe.rukamori.archivetune.playback
 
+import android.Manifest
 import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -41,8 +42,12 @@ import android.os.Binder
 import android.os.Build
 import android.os.Handler
 import android.os.PowerManager
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import androidx.core.net.toUri
 import androidx.datastore.preferences.core.Preferences
@@ -170,6 +175,9 @@ import moe.rukamori.archivetune.constants.MediaSessionConstants.CommandToggleRep
 import moe.rukamori.archivetune.constants.MediaSessionConstants.CommandToggleShuffle
 import moe.rukamori.archivetune.constants.MediaSessionConstants.CommandToggleStartRadio
 import moe.rukamori.archivetune.constants.PauseListenHistoryKey
+import moe.rukamori.archivetune.constants.AudioFocusBehavior
+import moe.rukamori.archivetune.constants.AudioFocusBehaviorKey
+import moe.rukamori.archivetune.constants.AudioFocusResumeAfterCallKey
 import moe.rukamori.archivetune.constants.PauseOnDeviceMuteKey
 import moe.rukamori.archivetune.constants.PermanentShuffleKey
 import moe.rukamori.archivetune.constants.PersistentQueueKey
@@ -206,6 +214,7 @@ import moe.rukamori.archivetune.extensions.mediaItems
 import moe.rukamori.archivetune.extensions.metadata
 import moe.rukamori.archivetune.extensions.setOffloadEnabled
 import moe.rukamori.archivetune.extensions.toContinuationQueue
+import moe.rukamori.archivetune.extensions.toEnum
 import moe.rukamori.archivetune.extensions.toMediaItem
 import moe.rukamori.archivetune.extensions.toPersistQueue
 import moe.rukamori.archivetune.extensions.toQueue
@@ -314,6 +323,19 @@ class MusicService :
     private var muteRecoveryObserver: ContentObserver? = null
     private var lastDeviceMutePlaybackNoticeAtElapsedMs = 0L
     private var hasAudioFocus = false
+
+    // Audio-focus behavior level (0..4, == AudioFocusBehavior.ordinal). Level 0 = never interrupt.
+    private var audioFocusLevel = AudioFocusBehavior.LEVEL_4.ordinal
+    private var resumeAfterCallEnabled = true
+
+    // Phone-call detection. phoneCallActive is driven by a TelephonyManager listener when the
+    // READ_PHONE_STATE permission is granted; isInPhoneCall() also falls back to AudioManager.mode.
+    private var telephonyManager: TelephonyManager? = null
+    private var telephonyCallback: TelephonyCallback? = null
+    private var phoneStateListener: PhoneStateListener? = null
+    private var telephonyListenerRegistered = false
+    private var phoneCallActive = false
+
     private var autoStartOnBluetoothEnabled = false
     private var bluetoothReceiverRegistered = false
     private var wakeLock: PowerManager.WakeLock? = null
@@ -1126,6 +1148,8 @@ class MusicService :
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ArchiveTune:Playback")
                 .also { it.setReferenceCounted(false) }
         setupAudioFocusRequest()
+        telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        registerTelephonyListener()
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, android.os.Handler(mainLooper))
         audioDeviceCallbackRegistered = true
         lastAudioOutputDeviceSignature = currentAudioOutputDeviceSignature()
@@ -1265,6 +1289,31 @@ class MusicService :
             .distinctUntilChanged()
             .collectLatest(scope) { percent ->
                 deviceMutePlaybackRecoveryVolumePercent = percent
+            }
+
+        dataStore.data
+            .map { it[AudioFocusBehaviorKey].toEnum(AudioFocusBehavior.LEVEL_4).ordinal }
+            .distinctUntilChanged()
+            .collectLatest(scope) { level ->
+                audioFocusLevel = level
+                if (level == 0) {
+                    abandonAudioFocus()
+                    audioFocusVolumeFactor.value = 1f
+                    wasPlayingBeforeAudioFocusLoss = false
+                    lastAudioFocusState = AudioManager.AUDIOFOCUS_NONE
+                } else {
+                    registerTelephonyListener()
+                    if (::player.isInitialized) {
+                        ensureAudioFocusForActivePlayback()
+                    }
+                }
+            }
+
+        dataStore.data
+            .map { it[AudioFocusResumeAfterCallKey] ?: true }
+            .distinctUntilChanged()
+            .collectLatest(scope) { resume ->
+                resumeAfterCallEnabled = resume
             }
 
         dataStore.data
@@ -2982,6 +3031,7 @@ class MusicService :
     }
 
     private fun handleAudioFocusChange(focusChange: Int) {
+        if (audioFocusLevel == 0) return
         when (focusChange) {
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
@@ -2997,7 +3047,13 @@ class MusicService :
 
             AudioManager.AUDIOFOCUS_LOSS -> {
                 hasAudioFocus = false
-                pauseForAudioFocusLoss(resumeWhenFocusReturns = false)
+                if (isInPhoneCall()) {
+                    // Level >= 1 pauses for calls.
+                    pauseForAudioFocusLoss(resumeWhenFocusReturns = resumeAfterCallEnabled)
+                } else if (audioFocusLevel >= 2) {
+                    // Level >= 2 pauses for long / unspecified focus requests.
+                    pauseForAudioFocusLoss(resumeWhenFocusReturns = false)
+                }
 
                 abandonAudioFocus()
 
@@ -3006,14 +3062,33 @@ class MusicService :
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 hasAudioFocus = false
-                pauseForAudioFocusLoss(resumeWhenFocusReturns = true)
+                if (isInPhoneCall()) {
+                    pauseForAudioFocusLoss(resumeWhenFocusReturns = resumeAfterCallEnabled)
+                } else if (audioFocusLevel >= 2) {
+                    pauseForAudioFocusLoss(resumeWhenFocusReturns = true)
+                }
 
                 lastAudioFocusState = focusChange
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 hasAudioFocus = false
-                pauseForAudioFocusLoss(resumeWhenFocusReturns = true)
+                when {
+                    isInPhoneCall() -> {
+                        pauseForAudioFocusLoss(resumeWhenFocusReturns = resumeAfterCallEnabled)
+                    }
+
+                    audioFocusLevel >= 4 -> {
+                        // Level 4 pauses even for short duckable requests.
+                        pauseForAudioFocusLoss(resumeWhenFocusReturns = true)
+                    }
+
+                    audioFocusLevel == 3 -> {
+                        // Level 3 lowers the volume; restored on the next focus gain.
+                        audioFocusVolumeFactor.value = MIN_AUDIO_FOCUS_VOLUME_FACTOR
+                    }
+                    // Levels 1-2 keep playing at full volume for short requests.
+                }
 
                 lastAudioFocusState = focusChange
             }
@@ -3040,6 +3115,11 @@ class MusicService :
     }
 
     private fun requestAudioFocus(): Boolean {
+        if (audioFocusLevel == 0) {
+            // Level 0 plays passively: never grab or yield audio focus.
+            audioFocusVolumeFactor.value = 1f
+            return true
+        }
         if (hasAudioFocus) {
             if (audioFocusVolumeFactor.value != 1f || lastAudioFocusState == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
                 restoreAudioFocusVolume()
@@ -3068,6 +3148,82 @@ class MusicService :
     }
 
     fun hasAudioFocusForPlayback(): Boolean = hasAudioFocus
+
+    /**
+     * Whether a phone call (ringing or in-call) is currently active. Uses the TelephonyManager
+     * listener state when the READ_PHONE_STATE permission is granted, and always falls back to
+     * the permissionless AudioManager audio mode so call detection degrades gracefully.
+     */
+    private fun isInPhoneCall(): Boolean {
+        if (phoneCallActive) return true
+        return runCatching {
+            when (audioManager.mode) {
+                AudioManager.MODE_IN_CALL,
+                AudioManager.MODE_IN_COMMUNICATION,
+                AudioManager.MODE_RINGTONE,
+                -> true
+
+                else -> false
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun registerTelephonyListener() {
+        if (telephonyListenerRegistered) return
+        val manager = telephonyManager ?: return
+        if (
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_PHONE_STATE,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val callback =
+                    object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                        override fun onCallStateChanged(state: Int) {
+                            phoneCallActive = state != TelephonyManager.CALL_STATE_IDLE
+                        }
+                    }
+                manager.registerTelephonyCallback(ContextCompat.getMainExecutor(this), callback)
+                telephonyCallback = callback
+            } else {
+                @Suppress("DEPRECATION")
+                val listener =
+                    object : PhoneStateListener() {
+                        @Deprecated("Deprecated in Java")
+                        override fun onCallStateChanged(
+                            state: Int,
+                            phoneNumber: String?,
+                        ) {
+                            phoneCallActive = state != TelephonyManager.CALL_STATE_IDLE
+                        }
+                    }
+                @Suppress("DEPRECATION")
+                manager.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+                phoneStateListener = listener
+            }
+            telephonyListenerRegistered = true
+        }
+    }
+
+    private fun unregisterTelephonyListener() {
+        val manager = telephonyManager
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                telephonyCallback?.let { manager?.unregisterTelephonyCallback(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                phoneStateListener?.let { manager?.listen(it, PhoneStateListener.LISTEN_NONE) }
+            }
+        }
+        telephonyCallback = null
+        phoneStateListener = null
+        telephonyListenerRegistered = false
+        phoneCallActive = false
+    }
 
     private fun isDeviceMutedNow(): Boolean {
         val streamVolume =
@@ -8118,6 +8274,7 @@ class MusicService :
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
             audioDeviceCallbackRegistered = false
         }
+        unregisterTelephonyListener()
         unregisterBluetoothReceiver()
         unregisterMuteRecoveryObserver()
         try {

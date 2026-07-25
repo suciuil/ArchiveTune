@@ -30,6 +30,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import moe.rukamori.archivetune.constants.AudioFocusBehavior
+import moe.rukamori.archivetune.constants.AudioFocusBehaviorKey
+import moe.rukamori.archivetune.constants.AudioFocusKey
 import moe.rukamori.archivetune.constants.HISTORY_DURATION_LEGACY_FLOAT_KEY
 import moe.rukamori.archivetune.constants.HISTORY_DURATION_MAX
 import moe.rukamori.archivetune.constants.HISTORY_DURATION_MIN
@@ -72,6 +75,25 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
                 override suspend fun migrate(currentData: Preferences): Preferences =
                     currentData.toMutablePreferences().apply {
                         this[UpdateChannelKey] = UpdateChannel.CANARY.name
+                    }
+
+                override suspend fun cleanUp() {}
+            },
+            object : DataMigration<Preferences> {
+                override suspend fun shouldMigrate(currentData: Preferences): Boolean =
+                    currentData[AudioFocusKey] != null &&
+                        currentData[AudioFocusBehaviorKey] == null
+
+                override suspend fun migrate(currentData: Preferences): Preferences =
+                    currentData.toMutablePreferences().apply {
+                        val legacyEnabled = currentData[AudioFocusKey]
+                        this[AudioFocusBehaviorKey] =
+                            if (legacyEnabled == false) {
+                                AudioFocusBehavior.LEVEL_0.name
+                            } else {
+                                AudioFocusBehavior.LEVEL_4.name
+                            }
+                        this.remove(AudioFocusKey)
                     }
 
                 override suspend fun cleanUp() {}

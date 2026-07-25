@@ -272,6 +272,23 @@ val CrossfadeGaplessKey = booleanPreferencesKey("crossfadeGapless")
 val AutoLoadMoreKey = booleanPreferencesKey("autoLoadMore")
 val AutoDownloadOnLikeKey = booleanPreferencesKey("autoDownloadOnLike")
 val AutoSkipNextOnErrorKey = booleanPreferencesKey("autoSkipNextOnError")
+
+// Legacy on/off audio-focus switch. Kept only so the migration in DataStore.kt can read the
+// old value and map it onto AudioFocusBehaviorKey. Do not read this key directly anymore.
+val AudioFocusKey = booleanPreferencesKey("audioFocus")
+
+// Audio-focus behavior level. See AudioFocusBehavior; the level number equals the enum ordinal.
+val AudioFocusBehaviorKey = stringPreferencesKey("audioFocusBehavior")
+val AudioFocusResumeAfterCallKey = booleanPreferencesKey("audioFocusResumeAfterCall")
+
+enum class AudioFocusBehavior {
+    LEVEL_0,
+    LEVEL_1,
+    LEVEL_2,
+    LEVEL_3,
+    LEVEL_4,
+}
+
 val PauseOnDeviceMuteKey = booleanPreferencesKey("pauseOnDeviceMute")
 val DeviceMutePlaybackRecoveryVolumeKey = intPreferencesKey("deviceMutePlaybackRecoveryVolume")
 val AutoStartOnBluetoothKey = booleanPreferencesKey("autoStartOnBluetooth")

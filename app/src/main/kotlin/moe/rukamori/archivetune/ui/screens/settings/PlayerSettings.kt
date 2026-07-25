@@ -7,15 +7,28 @@
 
 package moe.rukamori.archivetune.ui.screens.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -25,14 +38,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.navigation.NavController
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.ArtistSeparatorsKey
+import moe.rukamori.archivetune.constants.AudioFocusBehavior
+import moe.rukamori.archivetune.constants.AudioFocusBehaviorKey
+import moe.rukamori.archivetune.constants.AudioFocusResumeAfterCallKey
 import moe.rukamori.archivetune.constants.AudioNormalizationKey
 import moe.rukamori.archivetune.constants.AudioOffload
 import moe.rukamori.archivetune.constants.AudioQuality
@@ -138,6 +157,16 @@ fun PlayerSettings(navController: NavController) {
             AutoSkipNextOnErrorKey,
             defaultValue = false,
         )
+    val (audioFocusBehavior, onAudioFocusBehaviorChange) =
+        rememberEnumPreference(
+            AudioFocusBehaviorKey,
+            defaultValue = AudioFocusBehavior.LEVEL_4,
+        )
+    val (audioFocusResumeAfterCall, onAudioFocusResumeAfterCallChange) =
+        rememberPreference(
+            AudioFocusResumeAfterCallKey,
+            defaultValue = true,
+        )
     val (pauseOnDeviceMute, onPauseOnDeviceMuteChange) =
         rememberPreference(
             PauseOnDeviceMuteKey,
@@ -238,6 +267,22 @@ fun PlayerSettings(navController: NavController) {
     var showArtistSeparatorsDialog by remember { mutableStateOf(false) }
     var showTagsManagementDialog by remember { mutableStateOf(false) }
     var showExternalDownloaderPackageDialog by remember { mutableStateOf(false) }
+
+    val phoneStatePermissionContext = LocalContext.current
+    val phoneStatePermissionLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { /* Denial is fine: the service falls back to AudioManager.mode call detection. */ }
+    val requestPhoneStatePermissionIfNeeded: () -> Unit = {
+        if (
+            ContextCompat.checkSelfPermission(
+                phoneStatePermissionContext,
+                Manifest.permission.READ_PHONE_STATE,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            phoneStatePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
+        }
+    }
 
     LaunchedEffect(playerStreamClient, isArchiveTuneExtractorEnabled) {
         if (
@@ -485,6 +530,91 @@ fun PlayerSettings(navController: NavController) {
                         icon = { Icon(painterResource(R.drawable.arrow_forward), null) },
                         checked = seekExtraSeconds,
                         onCheckedChange = onSeekExtraSeconds,
+                    )
+                }
+
+                item {
+                    ListPreference(
+                        title = { Text(stringResource(R.string.audio_focus)) },
+                        description = stringResource(R.string.audio_focus_desc),
+                        icon = { Icon(painterResource(R.drawable.graphic_eq), null) },
+                        selectedValue = audioFocusBehavior,
+                        values = AudioFocusBehavior.entries,
+                        valueText = {
+                            when (it) {
+                                AudioFocusBehavior.LEVEL_0 -> stringResource(R.string.audio_focus_level_0)
+                                AudioFocusBehavior.LEVEL_1 -> stringResource(R.string.audio_focus_level_1)
+                                AudioFocusBehavior.LEVEL_2 -> stringResource(R.string.audio_focus_level_2)
+                                AudioFocusBehavior.LEVEL_3 -> stringResource(R.string.audio_focus_level_3)
+                                AudioFocusBehavior.LEVEL_4 -> stringResource(R.string.audio_focus_level_4)
+                            }
+                        },
+                        valueDescription = {
+                            when (it) {
+                                AudioFocusBehavior.LEVEL_0 -> stringResource(R.string.audio_focus_level_0_desc)
+                                AudioFocusBehavior.LEVEL_1 -> stringResource(R.string.audio_focus_level_1_desc)
+                                AudioFocusBehavior.LEVEL_2 -> stringResource(R.string.audio_focus_level_2_desc)
+                                AudioFocusBehavior.LEVEL_3 -> stringResource(R.string.audio_focus_level_3_desc)
+                                AudioFocusBehavior.LEVEL_4 -> stringResource(R.string.audio_focus_level_4_desc)
+                            }
+                        },
+                        descriptionMaxLines = Int.MAX_VALUE,
+                        valueExtraContent = { behavior, selected ->
+                            if (behavior.ordinal >= AudioFocusBehavior.LEVEL_1.ordinal) {
+                                val checkColor =
+                                    if (selected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                val newValue = !audioFocusResumeAfterCall
+                                                onAudioFocusResumeAfterCallChange(newValue)
+                                                if (newValue) {
+                                                    requestPhoneStatePermissionIfNeeded()
+                                                }
+                                            },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = audioFocusResumeAfterCall,
+                                        onCheckedChange = { newValue ->
+                                            onAudioFocusResumeAfterCallChange(newValue)
+                                            if (newValue) {
+                                                requestPhoneStatePermissionIfNeeded()
+                                            }
+                                        },
+                                        colors =
+                                            CheckboxDefaults.colors(
+                                                checkedColor = checkColor,
+                                                uncheckedColor = checkColor,
+                                                checkmarkColor =
+                                                    if (selected) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    },
+                                            ),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(R.string.audio_focus_resume_after_call),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                            }
+                        },
+                        onValueSelected = { behavior ->
+                            onAudioFocusBehaviorChange(behavior)
+                            if (behavior.ordinal >= AudioFocusBehavior.LEVEL_1.ordinal) {
+                                requestPhoneStatePermissionIfNeeded()
+                            }
+                        },
                     )
                 }
 
