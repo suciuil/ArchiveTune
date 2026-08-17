@@ -354,6 +354,25 @@ class HomeViewModel
                     .filter { it is Song || it is Album }
         }
 
+        private suspend fun synchronizeYouTubeBrowseAuth() {
+            val persistedAuthState = context.dataStore.data.first().toPlaybackAuthState()
+            val currentAuthState = YouTube.currentPlaybackAuthState()
+            if (
+                currentAuthState.cookie == persistedAuthState.cookie &&
+                currentAuthState.visitorData == persistedAuthState.visitorData &&
+                currentAuthState.dataSyncId == persistedAuthState.dataSyncId
+            ) {
+                return
+            }
+
+            YouTube.authState =
+                currentAuthState.copy(
+                    cookie = persistedAuthState.cookie,
+                    visitorData = persistedAuthState.visitorData,
+                    dataSyncId = persistedAuthState.dataSyncId,
+                )
+        }
+
         private suspend fun quickPicksWithFallback(primary: List<Song>): List<Song> {
             val primaryPicks = primary.toQuickPickSample()
             if (primaryPicks.isNotEmpty()) return primaryPicks
@@ -478,6 +497,7 @@ class HomeViewModel
             loadError.value = null
 
             try {
+                synchronizeYouTubeBrowseAuth()
                 val aiContentFilterPolicy = loadAiContentFilterPolicy()
                 supervisorScope {
                     val hideExplicit = context.dataStore.get(HideExplicitKey, false)
