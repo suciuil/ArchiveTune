@@ -958,6 +958,16 @@ class HomeViewModel
             }
 
             viewModelScope.launch(Dispatchers.IO) {
+                quickPicksMode
+                    .drop(1)
+                    .filter { mode -> mode == QuickPicks.QUICK_PICKS }
+                    .collect {
+                        isLoading.filter { loading -> !loading }.first()
+                        load()
+                    }
+            }
+
+            viewModelScope.launch(Dispatchers.IO) {
                 context.dataStore.data
                     .map { it[SpeedDialSongIdsKey].orEmpty() }
                     .distinctUntilChanged()
